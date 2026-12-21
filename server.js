@@ -36,6 +36,8 @@ const driverSessions = new Map();
 const weekTripsCache = new Map();
 const driverViewCache = new Map();
 const roleNotifications = [];
+const adminNotificationClients = new Set();
+const driverNotificationClients = new Set();
 const MAX_ROLE_NOTIFICATIONS = 200;
 let nextRoleNotificationId = 1;
 
@@ -191,6 +193,16 @@ function createRoleNotification(message) {
   if (roleNotifications.length > MAX_ROLE_NOTIFICATIONS) {
     roleNotifications.splice(0, roleNotifications.length - MAX_ROLE_NOTIFICATIONS);
   }
+
+  const payload = JSON.stringify(entry);
+  for (const client of adminNotificationClients) {
+    client.write(`event: notification\n`);
+    client.write(`data: ${payload}\n\n`);
+  }
+  for (const client of driverNotificationClients) {
+    client.write(`event: notification\n`);
+    client.write(`data: ${payload}\n\n`);
+  }
 }
 
 function listRoleNotifications({ sinceMs, limit }) {
@@ -263,6 +275,54 @@ app.get('/api/driver/notifications', requireDriver, (req, res) => {
   const limit = Number(req.query.limit || 20);
   const notifications = listRoleNotifications({ sinceMs, limit });
   return res.json({ success: true, notifications });
+});
+
+app.get('/api/admin/notifications/stream', (req, res) => {
+  const token = String(req.query.token || '').trim();
+  if (!token || !adminSessions.has(token)) {
+    return res.status(401).json({ error: 'Unauthorized admin access.' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+  res.write(`event: ready\ndata: {"ok":true}\n\n`);
+
+  adminNotificationClients.add(res);
+
+  const heartbeat = setInterval(() => {
+    res.write(': heartbeat\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    adminNotificationClients.delete(res);
+  });
+});
+
+app.get('/api/driver/notifications/stream', (req, res) => {
+  const token = String(req.query.token || '').trim();
+  if (!token || !driverSessions.has(token)) {
+    return res.status(401).json({ error: 'Unauthorized driver access.' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+  res.write(`event: ready\ndata: {"ok":true}\n\n`);
+
+  driverNotificationClients.add(res);
+
+  const heartbeat = setInterval(() => {
+    res.write(': heartbeat\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    driverNotificationClients.delete(res);
+  });
 });
 
 app.get('/api/admin/students', requireAdmin, async (_req, res) => {

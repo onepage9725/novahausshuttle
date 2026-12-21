@@ -26,11 +26,10 @@ const historyRows = document.getElementById('historyRows');
 
 const ADMIN_TOKEN_KEY = 'novashuttle_admin_token';
 const STUDENTS_VISIBLE_LIMIT = 5;
-const NOTIFICATION_POLL_INTERVAL_MS = 10000;
 let allStudents = [];
 let studentsExpanded = false;
-let notificationTimerId = null;
-let latestNotificationMs = 0;
+let notificationEventSource = null;
+let notificationReconnectTimerId = null;
 let unreadNotificationCount = 0;
 let notificationPanelOpen = false;
 const recentNotifications = [];
@@ -289,24 +288,26 @@ function showRoleNotificationToast(message) {
 }
 
 function stopNotificationsPolling() {
-  if (notificationTimerId) {
-    window.clearInterval(notificationTimerId);
-    notificationTimerId = null;
+  if (notificationReconnectTimerId) {
+    window.clearTimeout(notificationReconnectTimerId);
+    notificationReconnectTimerId = null;
   }
+
+  if (notificationEventSource) {
+    notificationEventSource.close();
+    notificationEventSource = null;
+  }
+
   closeNotificationPanel();
 }
 
-async function pollRoleNotifications(options = {}) {
-  const { initial = false } = options;
+async function loadInitialNotifications() {
   const token = getToken();
   if (!token) {
     return;
   }
 
-  const params = new URLSearchParams();
-  params.set('sinceMs', String(latestNotificationMs || 0));
-  params.set('limit', '20');
-  const response = await fetch(`/api/admin/notifications?${params.toString()}`, {
+  const response = await fetch('/api/admin/notifications?limit=20', {
     headers: headers(false)
   });
 
@@ -319,17 +320,8 @@ async function pollRoleNotifications(options = {}) {
   notifications.sort((a, b) => (Number(a.createdAtMs) || 0) - (Number(b.createdAtMs) || 0));
 
   notifications.forEach((notification) => {
-    const createdAtMs = Number(notification.createdAtMs) || 0;
-    if (createdAtMs > latestNotificationMs) {
-      latestNotificationMs = createdAtMs;
-    }
-
     if (notification.message) {
-      addNotificationEntry(notification, { countUnread: !initial && !notificationPanelOpen });
-    }
-
-    if (!initial && notification.message) {
-      showRoleNotificationToast(notification.message);
+      addNotificationEntry(notification, { countUnread: false });
     }
   });
 }
@@ -342,11 +334,49 @@ function startNotificationsPolling() {
   knownNotificationIds.clear();
   updateNotificationBadge();
   renderNotificationPanelList();
-  latestNotificationMs = 0;
-  void pollRoleNotifications({ initial: true });
-  notificationTimerId = window.setInterval(() => {
-    void pollRoleNotifications();
-  }, NOTIFICATION_POLL_INTERVAL_MS);
+  void loadInitialNotifications();
+
+  const token = getToken();
+  if (!token) {
+    return;
+  }
+
+  const streamUrl = `/api/admin/notifications/stream?token=${encodeURIComponent(token)}`;
+  notificationEventSource = new EventSource(streamUrl);
+
+  notificationEventSource.addEventListener('notification', (event) => {
+    try {
+      const notification = JSON.parse(event.data || '{}');
+      if (!notification.message) {
+        return;
+      }
+
+      addNotificationEntry(notification, { countUnread: !notificationPanelOpen });
+      showRoleNotificationToast(notification.message);
+    } catch (_error) {
+      // Ignore malformed stream data and wait for next event.
+    }
+  });
+
+  notificationEventSource.onerror = () => {
+    if (notificationEventSource) {
+      notificationEventSource.close();
+      notificationEventSource = null;
+    }
+
+    if (!getToken()) {
+      return;
+    }
+
+    if (notificationReconnectTimerId) {
+      return;
+    }
+
+    notificationReconnectTimerId = window.setTimeout(() => {
+      notificationReconnectTimerId = null;
+      startNotificationsPolling();
+    }, 3000);
+  };
 }
 
 function formatDate(iso) {

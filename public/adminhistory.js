@@ -23,7 +23,6 @@ const ADMIN_TOKEN_KEY = 'novashuttle_admin_token';
 const DRIVER_TOKEN_KEY = 'novashuttle_driver_token';
 const isDriverMode = Boolean(window.NOVA_DRIVER_MODE);
 const XLSX_CDN_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
-const NOTIFICATION_POLL_INTERVAL_MS = 10000;
 
 let activeLocation = 'ALL';
 let activeBus = 'A';
@@ -35,8 +34,8 @@ const driverPayloadPending = new Map();
 let xlsxLoadPromise = null;
 let mainLoadRequestId = 0;
 let historyLoadRequestId = 0;
-let notificationTimerId = null;
-let latestNotificationMs = 0;
+let notificationEventSource = null;
+let notificationReconnectTimerId = null;
 let unreadNotificationCount = 0;
 let notificationPanelOpen = false;
 const recentNotifications = [];
@@ -59,6 +58,10 @@ function token() {
 
 function notificationsEndpoint() {
   return isDriverMode ? '/api/driver/notifications' : '/api/admin/notifications';
+}
+
+function notificationsStreamEndpoint() {
+  return isDriverMode ? '/api/driver/notifications/stream' : '/api/admin/notifications/stream';
 }
 
 function formatNotificationTime(iso) {
@@ -294,24 +297,26 @@ function showRoleNotificationToast(message) {
 }
 
 function stopNotificationsPolling() {
-  if (notificationTimerId) {
-    window.clearInterval(notificationTimerId);
-    notificationTimerId = null;
+  if (notificationReconnectTimerId) {
+    window.clearTimeout(notificationReconnectTimerId);
+    notificationReconnectTimerId = null;
   }
+
+  if (notificationEventSource) {
+    notificationEventSource.close();
+    notificationEventSource = null;
+  }
+
   closeNotificationPanel();
 }
 
-async function pollRoleNotifications(options = {}) {
-  const { initial = false } = options;
+async function loadInitialNotifications() {
   const accessToken = token();
   if (!accessToken) {
     return;
   }
 
-  const params = new URLSearchParams();
-  params.set('sinceMs', String(latestNotificationMs || 0));
-  params.set('limit', '20');
-  const response = await fetch(`${notificationsEndpoint()}?${params.toString()}`, {
+  const response = await fetch(`${notificationsEndpoint()}?limit=20`, {
     headers: {
       Authorization: `Bearer ${accessToken}`
     }
@@ -326,17 +331,8 @@ async function pollRoleNotifications(options = {}) {
   notifications.sort((a, b) => (Number(a.createdAtMs) || 0) - (Number(b.createdAtMs) || 0));
 
   notifications.forEach((notification) => {
-    const createdAtMs = Number(notification.createdAtMs) || 0;
-    if (createdAtMs > latestNotificationMs) {
-      latestNotificationMs = createdAtMs;
-    }
-
     if (notification.message) {
-      addNotificationEntry(notification, { countUnread: !initial && !notificationPanelOpen });
-    }
-
-    if (!initial && notification.message) {
-      showRoleNotificationToast(notification.message);
+      addNotificationEntry(notification, { countUnread: false });
     }
   });
 }
@@ -349,11 +345,49 @@ function startNotificationsPolling() {
   knownNotificationIds.clear();
   updateNotificationBadge();
   renderNotificationPanelList();
-  latestNotificationMs = 0;
-  void pollRoleNotifications({ initial: true });
-  notificationTimerId = window.setInterval(() => {
-    void pollRoleNotifications();
-  }, NOTIFICATION_POLL_INTERVAL_MS);
+  void loadInitialNotifications();
+
+  const accessToken = token();
+  if (!accessToken) {
+    return;
+  }
+
+  const streamUrl = `${notificationsStreamEndpoint()}?token=${encodeURIComponent(accessToken)}`;
+  notificationEventSource = new EventSource(streamUrl);
+
+  notificationEventSource.addEventListener('notification', (event) => {
+    try {
+      const notification = JSON.parse(event.data || '{}');
+      if (!notification.message) {
+        return;
+      }
+
+      addNotificationEntry(notification, { countUnread: !notificationPanelOpen });
+      showRoleNotificationToast(notification.message);
+    } catch (_error) {
+      // Ignore malformed stream data and wait for next event.
+    }
+  });
+
+  notificationEventSource.onerror = () => {
+    if (notificationEventSource) {
+      notificationEventSource.close();
+      notificationEventSource = null;
+    }
+
+    if (!token()) {
+      return;
+    }
+
+    if (notificationReconnectTimerId) {
+      return;
+    }
+
+    notificationReconnectTimerId = window.setTimeout(() => {
+      notificationReconnectTimerId = null;
+      startNotificationsPolling();
+    }, 3000);
+  };
 }
 
 function setMessage(text, type = '') {
