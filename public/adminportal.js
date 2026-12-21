@@ -29,7 +29,6 @@ const STUDENTS_VISIBLE_LIMIT = 5;
 let allStudents = [];
 let studentsExpanded = false;
 let notificationEventSource = null;
-let notificationReconnectTimerId = null;
 let unreadNotificationCount = 0;
 let notificationPanelOpen = false;
 const recentNotifications = [];
@@ -297,11 +296,6 @@ function showRoleNotificationToast(message) {
 }
 
 function stopNotificationsPolling() {
-  if (notificationReconnectTimerId) {
-    window.clearTimeout(notificationReconnectTimerId);
-    notificationReconnectTimerId = null;
-  }
-
   if (notificationEventSource) {
     notificationEventSource.close();
     notificationEventSource = null;
@@ -378,27 +372,6 @@ function startNotificationsPolling() {
       notificationEventSource.close();
       notificationEventSource = null;
     }
-
-    if (!getToken()) {
-      return;
-    }
-
-    if (notificationReconnectTimerId) {
-      return;
-    }
-
-    notificationReconnectTimerId = window.setTimeout(async () => {
-      notificationReconnectTimerId = null;
-      const authCheck = await fetch('/api/admin/notifications?limit=1', {
-        headers: headers(false)
-      });
-      if (authCheck.status === 401) {
-        handleAdminAuthFailure();
-        return;
-      }
-
-      startNotificationsPolling();
-    }, 3000);
   };
 }
 

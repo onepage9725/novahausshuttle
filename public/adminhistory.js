@@ -35,7 +35,6 @@ let xlsxLoadPromise = null;
 let mainLoadRequestId = 0;
 let historyLoadRequestId = 0;
 let notificationEventSource = null;
-let notificationReconnectTimerId = null;
 let unreadNotificationCount = 0;
 let notificationPanelOpen = false;
 const recentNotifications = [];
@@ -311,11 +310,6 @@ function showRoleNotificationToast(message) {
 }
 
 function stopNotificationsPolling() {
-  if (notificationReconnectTimerId) {
-    window.clearTimeout(notificationReconnectTimerId);
-    notificationReconnectTimerId = null;
-  }
-
   if (notificationEventSource) {
     notificationEventSource.close();
     notificationEventSource = null;
@@ -394,35 +388,6 @@ function startNotificationsPolling() {
       notificationEventSource.close();
       notificationEventSource = null;
     }
-
-    if (!token()) {
-      return;
-    }
-
-    if (notificationReconnectTimerId) {
-      return;
-    }
-
-    notificationReconnectTimerId = window.setTimeout(async () => {
-      notificationReconnectTimerId = null;
-      const currentToken = token();
-      if (!currentToken) {
-        return;
-      }
-
-      const authCheck = await fetch(`${notificationsEndpoint()}?limit=1`, {
-        headers: {
-          Authorization: `Bearer ${currentToken}`
-        }
-      });
-
-      if (authCheck.status === 401) {
-        handleRoleAuthFailure();
-        return;
-      }
-
-      startNotificationsPolling();
-    }, 3000);
   };
 }
 

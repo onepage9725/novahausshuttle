@@ -29,10 +29,9 @@ const VALID_LOCATIONS = new Set(['AERA', 'HELIX']);
 const ADMIN_PASSCODE = process.env.ADMIN_PASSCODE || 'NovaAdmin123@';
 const DRIVER_PASSCODE_A = process.env.DRIVER_PASSCODE_A || 'Nova123123@';
 const DRIVER_PASSCODE_B = process.env.DRIVER_PASSCODE_B || 'Nova123123@@';
+const SESSION_SECRET = process.env.SESSION_SECRET || 'novashuttle-session-secret-change-me';
 const WEEK_TRIPS_CACHE_TTL_MS = 15 * 1000;
 const DRIVER_VIEW_CACHE_TTL_MS = 15 * 1000;
-const adminSessions = new Set();
-const driverSessions = new Map();
 const weekTripsCache = new Map();
 const driverViewCache = new Map();
 const roleNotifications = [];
@@ -71,39 +70,81 @@ app.use('/api', async (_req, res, next) => {
 });
 
 function createAdminToken() {
-  const token = crypto.randomBytes(24).toString('hex');
-  adminSessions.add(token);
+  const token = createSignedSessionToken({ role: 'admin' });
   return { token };
 }
 
 function createDriverToken(bus) {
-  const token = crypto.randomBytes(24).toString('hex');
-  driverSessions.set(token, { bus });
+  const token = createSignedSessionToken({ role: 'driver', bus });
   return { token, expiresAt: null, bus };
+}
+
+function encodeSessionPayload(payload) {
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+}
+
+function signSessionPayload(encodedPayload) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest('base64url');
+}
+
+function createSignedSessionToken(payload) {
+  const encodedPayload = encodeSessionPayload({
+    ...payload,
+    issuedAt: Date.now()
+  });
+  const signature = signSessionPayload(encodedPayload);
+  return `${encodedPayload}.${signature}`;
+}
+
+function verifySignedSessionToken(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2) {
+    return null;
+  }
+
+  const [encodedPayload, providedSignature] = parts;
+  if (!encodedPayload || !providedSignature) {
+    return null;
+  }
+
+  const expectedSignature = signSessionPayload(encodedPayload);
+  const providedBuf = Buffer.from(providedSignature, 'utf8');
+  const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_error) {
+    return null;
+  }
 }
 
 function requireAdmin(req, res, next) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const session = verifySignedSessionToken(token);
 
-  if (!token || !adminSessions.has(token)) {
+  if (!token || !session || session.role !== 'admin') {
     return res.status(401).json({ error: 'Unauthorized admin access.' });
   }
 
+  req.adminSession = session;
   return next();
 }
 
 function requireDriver(req, res, next) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const session = verifySignedSessionToken(token);
 
-  if (!token || !driverSessions.has(token)) {
+  if (!token || !session || session.role !== 'driver') {
     return res.status(401).json({ error: 'Unauthorized driver access.' });
   }
 
-  const session = driverSessions.get(token);
-  if (!session) {
-    driverSessions.delete(token);
+  if (!['A', 'B'].includes(String(session.bus || '').toUpperCase())) {
     return res.status(401).json({ error: 'Unauthorized driver access.' });
   }
 
@@ -226,11 +267,6 @@ app.post('/api/admin/login', (req, res) => {
 });
 
 app.post('/api/admin/logout', requireAdmin, (req, res) => {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (token) {
-    adminSessions.delete(token);
-  }
   return res.json({ success: true });
 });
 
@@ -251,11 +287,6 @@ app.post('/api/driver/login', (req, res) => {
 });
 
 app.post('/api/driver/logout', requireDriver, (req, res) => {
-  const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (token) {
-    driverSessions.delete(token);
-  }
   return res.json({ success: true });
 });
 
@@ -279,7 +310,8 @@ app.get('/api/driver/notifications', requireDriver, (req, res) => {
 
 app.get('/api/admin/notifications/stream', (req, res) => {
   const token = String(req.query.token || '').trim();
-  if (!token || !adminSessions.has(token)) {
+  const session = verifySignedSessionToken(token);
+  if (!token || !session || session.role !== 'admin') {
     return res.status(401).json({ error: 'Unauthorized admin access.' });
   }
 
@@ -303,7 +335,8 @@ app.get('/api/admin/notifications/stream', (req, res) => {
 
 app.get('/api/driver/notifications/stream', (req, res) => {
   const token = String(req.query.token || '').trim();
-  if (!token || !driverSessions.has(token)) {
+  const session = verifySignedSessionToken(token);
+  if (!token || !session || session.role !== 'driver') {
     return res.status(401).json({ error: 'Unauthorized driver access.' });
   }
 
