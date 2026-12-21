@@ -281,18 +281,39 @@ function ensureNotificationToastContainer() {
 function showRoleNotificationToast(message) {
   const container = ensureNotificationToastContainer();
   const toast = document.createElement('div');
-  toast.textContent = message;
   toast.style.background = '#0f172a';
   toast.style.color = '#fff';
   toast.style.borderRadius = '10px';
-  toast.style.padding = '10px 12px';
+  toast.style.padding = '10px 10px 10px 12px';
   toast.style.fontSize = '0.85rem';
   toast.style.boxShadow = '0 10px 24px rgba(15, 23, 42, 0.25)';
-  container.appendChild(toast);
+  toast.style.display = 'flex';
+  toast.style.alignItems = 'flex-start';
+  toast.style.justifyContent = 'space-between';
+  toast.style.gap = '10px';
 
-  window.setTimeout(() => {
+  const text = document.createElement('span');
+  text.textContent = message;
+  text.style.lineHeight = '1.35';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  closeBtn.setAttribute('aria-label', 'Dismiss notification');
+  closeBtn.style.border = '0';
+  closeBtn.style.background = 'transparent';
+  closeBtn.style.color = '#fff';
+  closeBtn.style.fontSize = '0.9rem';
+  closeBtn.style.cursor = 'pointer';
+  closeBtn.style.padding = '0 2px';
+  closeBtn.style.lineHeight = '1';
+  closeBtn.addEventListener('click', () => {
     toast.remove();
-  }, 6000);
+  });
+
+  toast.appendChild(text);
+  toast.appendChild(closeBtn);
+  container.appendChild(toast);
 }
 
 function stopNotificationsPolling() {

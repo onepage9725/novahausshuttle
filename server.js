@@ -246,6 +246,39 @@ function createRoleNotification(message) {
   }
 }
 
+function formatTripTime(time) {
+  const [hourRaw, minuteRaw] = String(time || '').split(':').map(Number);
+  if (!Number.isInteger(hourRaw) || !Number.isInteger(minuteRaw)) {
+    return String(time || '-');
+  }
+
+  const hour12 = hourRaw % 12 || 12;
+  const ampm = hourRaw >= 12 ? 'PM' : 'AM';
+  return `${hour12}:${String(minuteRaw).padStart(2, '0')} ${ampm}`;
+}
+
+function buildChangeNotificationMessage(studentName, results) {
+  const dayChanges = (results || []).map((entry) => {
+    const dayLabel = dayjs(entry.date, 'YYYY-MM-DD', true).format('dddd YYYY-MM-DD');
+    const trips = Array.isArray(entry.trips) ? entry.trips : [];
+    if (!trips.length) {
+      return `${dayLabel}: skipped`;
+    }
+
+    const times = trips
+      .map((trip) => ({
+        timeRaw: String(trip.time || ''),
+        label: formatTripTime(trip.time)
+      }))
+      .sort((a, b) => a.timeRaw.localeCompare(b.timeRaw))
+      .map((item) => item.label);
+
+    return `${dayLabel}: ${times.join(', ')}`;
+  });
+
+  return `${studentName} changed shuttle time: ${dayChanges.join(' | ')}`;
+}
+
 function listRoleNotifications({ sinceMs, limit }) {
   const boundedLimit = Math.min(Math.max(limit || 20, 1), 100);
   const normalizedSinceMs = Number.isFinite(sinceMs) && sinceMs > 0 ? sinceMs : 0;
@@ -682,8 +715,7 @@ app.post('/api/students/change-days', async (req, res) => {
     }
 
     invalidateWeekTripsCache();
-    const changeSummary = results.map((entry) => `${entry.date} (${entry.bookedCount} slot${entry.bookedCount === 1 ? '' : 's'})`).join(', ');
-    createRoleNotification(`${studentName} changed shuttle time successfully: ${changeSummary}`);
+    createRoleNotification(buildChangeNotificationMessage(studentName, results));
     return res.json({ success: true, results });
   } catch (error) {
     return res.status(409).json({ error: error.message });
