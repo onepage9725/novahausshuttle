@@ -21,6 +21,8 @@ const logoutBtn = document.getElementById('logoutBtn');
 
 const ADMIN_TOKEN_KEY = 'novashuttle_admin_token';
 const DRIVER_TOKEN_KEY = 'novashuttle_driver_token';
+const ADMIN_LAST_SEEN_NOTIFICATION_KEY = 'novashuttle_last_seen_admin_notification_id';
+const DRIVER_LAST_SEEN_NOTIFICATION_KEY = 'novashuttle_last_seen_driver_notification_id';
 const isDriverMode = Boolean(window.NOVA_DRIVER_MODE);
 const XLSX_CDN_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 
@@ -35,6 +37,8 @@ let xlsxLoadPromise = null;
 let mainLoadRequestId = 0;
 let historyLoadRequestId = 0;
 let notificationEventSource = null;
+let notificationReconnectTimerId = null;
+let notificationReconnectAttempts = 0;
 let unreadNotificationCount = 0;
 let notificationPanelOpen = false;
 const recentNotifications = [];
@@ -44,6 +48,7 @@ let notificationBellBadge = null;
 let notificationPanel = null;
 let notificationPanelList = null;
 let notificationsStarted = false;
+let lastSeenNotificationId = 0;
 
 const historyState = {
   bus: 'A',
@@ -77,6 +82,31 @@ function notificationsStreamEndpoint() {
   return isDriverMode ? '/api/driver/notifications/stream' : '/api/admin/notifications/stream';
 }
 
+function notificationLastSeenStorageKey() {
+  return isDriverMode ? DRIVER_LAST_SEEN_NOTIFICATION_KEY : ADMIN_LAST_SEEN_NOTIFICATION_KEY;
+}
+
+function readLastSeenNotificationId() {
+  const raw = Number(localStorage.getItem(notificationLastSeenStorageKey()) || '0');
+  return Number.isInteger(raw) && raw > 0 ? raw : 0;
+}
+
+function persistLastSeenNotificationId(value) {
+  const next = Number(value) || 0;
+  if (next <= 0) {
+    return;
+  }
+  lastSeenNotificationId = next;
+  localStorage.setItem(notificationLastSeenStorageKey(), String(next));
+}
+
+function highestNotificationId() {
+  return recentNotifications.reduce((max, entry) => {
+    const id = Number(entry.id) || 0;
+    return id > max ? id : max;
+  }, 0);
+}
+
 function formatNotificationTime(iso) {
   if (!iso) {
     return '';
@@ -94,18 +124,41 @@ function formatNotificationTime(iso) {
 }
 
 function updateNotificationBadge() {
-  if (!notificationBellBadge) {
+  if (!notificationBellBadge || !notificationBellBtn) {
     return;
   }
 
   if (unreadNotificationCount <= 0) {
     notificationBellBadge.style.display = 'none';
     notificationBellBadge.textContent = '';
+    notificationBellBtn.style.borderColor = '#dfe7f2';
+    notificationBellBtn.style.background = '#f3f6fb';
+    notificationBellBtn.style.animation = '';
+    notificationBellBtn.setAttribute('aria-label', 'Notifications');
     return;
   }
 
   notificationBellBadge.style.display = 'inline-flex';
   notificationBellBadge.textContent = unreadNotificationCount > 99 ? '99+' : String(unreadNotificationCount);
+  notificationBellBtn.style.borderColor = '#ef4444';
+  notificationBellBtn.style.background = '#fff1f2';
+  notificationBellBtn.style.animation = 'novashuttle-bell-pulse 1.2s ease-in-out infinite';
+  notificationBellBtn.setAttribute('aria-label', `Notifications (${unreadNotificationCount} unread)`);
+}
+
+function ensureNotificationBellAnimationStyle() {
+  if (document.getElementById('novashuttleBellPulseStyle')) {
+    return;
+  }
+
+  const style = document.createElement('style');
+  style.id = 'novashuttleBellPulseStyle';
+  style.textContent = `@keyframes novashuttle-bell-pulse {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+    100% { transform: scale(1); }
+  }`;
+  document.head.appendChild(style);
 }
 
 function renderNotificationPanelList() {
@@ -127,6 +180,13 @@ function renderNotificationPanelList() {
     const row = document.createElement('div');
     row.style.padding = '8px 0';
     row.style.borderBottom = '1px solid #e2e8f0';
+    row.style.display = 'flex';
+    row.style.alignItems = 'flex-start';
+    row.style.justifyContent = 'space-between';
+    row.style.gap = '10px';
+
+    const content = document.createElement('div');
+    content.style.flex = '1';
 
     const msg = document.createElement('div');
     msg.textContent = item.message;
@@ -139,8 +199,34 @@ function renderNotificationPanelList() {
     time.style.color = '#64748b';
     time.style.marginTop = '4px';
 
-    row.appendChild(msg);
-    row.appendChild(time);
+    content.appendChild(msg);
+    content.appendChild(time);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.textContent = '✕';
+    removeBtn.setAttribute('aria-label', 'Remove notification');
+    removeBtn.style.border = '0';
+    removeBtn.style.background = 'transparent';
+    removeBtn.style.color = '#64748b';
+    removeBtn.style.cursor = 'pointer';
+    removeBtn.style.fontSize = '0.85rem';
+    removeBtn.style.padding = '0 2px';
+    removeBtn.style.lineHeight = '1';
+    removeBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const index = recentNotifications.findIndex((entry) => entry.id === item.id);
+      if (index >= 0) {
+        const [removed] = recentNotifications.splice(index, 1);
+        if (removed) {
+          knownNotificationIds.delete(removed.id);
+        }
+      }
+      renderNotificationPanelList();
+    });
+
+    row.appendChild(content);
+    row.appendChild(removeBtn);
     notificationPanelList.appendChild(row);
   });
 }
@@ -155,6 +241,10 @@ function closeNotificationPanel() {
 function openNotificationPanel() {
   notificationPanelOpen = true;
   unreadNotificationCount = 0;
+  const highestSeen = highestNotificationId();
+  if (highestSeen > 0) {
+    persistLastSeenNotificationId(highestSeen);
+  }
   updateNotificationBadge();
   renderNotificationPanelList();
   if (notificationPanel) {
@@ -166,6 +256,7 @@ function ensureNotificationBell() {
   if (notificationBellBtn) {
     return;
   }
+  ensureNotificationBellAnimationStyle();
 
   const actionsEl = document.querySelector('.actions');
   if (!actionsEl) {
@@ -175,31 +266,48 @@ function ensureNotificationBell() {
   const wrapper = document.createElement('div');
   wrapper.style.position = 'relative';
   wrapper.style.display = 'inline-flex';
+  wrapper.style.overflow = 'visible';
+  wrapper.style.zIndex = '2';
 
   notificationBellBtn = document.createElement('button');
   notificationBellBtn.type = 'button';
   notificationBellBtn.className = 'btn';
-  notificationBellBtn.textContent = '🔔';
+  notificationBellBtn.textContent = '';
   notificationBellBtn.setAttribute('aria-label', 'Notifications');
   notificationBellBtn.style.minWidth = '40px';
   notificationBellBtn.style.justifyContent = 'center';
+  notificationBellBtn.style.position = 'relative';
+  notificationBellBtn.style.overflow = 'visible';
+
+  const bellIcon = document.createElement('span');
+  bellIcon.textContent = '🔔';
+  bellIcon.style.fontSize = '1.08rem';
+  bellIcon.style.lineHeight = '1';
+  bellIcon.style.display = 'inline-flex';
+  bellIcon.style.alignItems = 'center';
+  bellIcon.style.justifyContent = 'center';
+  notificationBellBtn.appendChild(bellIcon);
 
   notificationBellBadge = document.createElement('span');
   notificationBellBadge.style.position = 'absolute';
-  notificationBellBadge.style.top = '-6px';
-  notificationBellBadge.style.right = '-6px';
-  notificationBellBadge.style.background = '#dc2626';
+  notificationBellBadge.style.top = '2px';
+  notificationBellBadge.style.right = '2px';
+  notificationBellBadge.style.background = '#ef4444';
   notificationBellBadge.style.color = '#fff';
+  notificationBellBadge.style.border = '1.5px solid #fff';
+  notificationBellBadge.style.boxShadow = '0 1px 5px rgba(239, 68, 68, 0.45)';
   notificationBellBadge.style.borderRadius = '999px';
-  notificationBellBadge.style.fontSize = '0.68rem';
+  notificationBellBadge.style.fontSize = '0.64rem';
   notificationBellBadge.style.fontWeight = '700';
-  notificationBellBadge.style.minWidth = '18px';
-  notificationBellBadge.style.height = '18px';
-  notificationBellBadge.style.padding = '0 4px';
+  notificationBellBadge.style.minWidth = '16px';
+  notificationBellBadge.style.height = '16px';
+  notificationBellBadge.style.padding = '0 3px';
   notificationBellBadge.style.display = 'none';
   notificationBellBadge.style.alignItems = 'center';
   notificationBellBadge.style.justifyContent = 'center';
   notificationBellBadge.style.lineHeight = '1';
+  notificationBellBadge.style.zIndex = '3';
+  notificationBellBadge.style.pointerEvents = 'none';
 
   notificationPanel = document.createElement('section');
   notificationPanel.style.position = 'absolute';
@@ -265,7 +373,9 @@ function addNotificationEntry(notification, { countUnread }) {
     removed.forEach((entry) => knownNotificationIds.delete(entry.id));
   }
 
-  if (countUnread) {
+  const numericId = Number(notification.id) || 0;
+  const isUnreadById = numericId > 0 && numericId > lastSeenNotificationId;
+  if (countUnread && isUnreadById) {
     unreadNotificationCount += 1;
     updateNotificationBadge();
   }
@@ -331,6 +441,11 @@ function showRoleNotificationToast(message) {
 }
 
 function stopNotificationsPolling() {
+  if (notificationReconnectTimerId) {
+    window.clearTimeout(notificationReconnectTimerId);
+    notificationReconnectTimerId = null;
+  }
+
   if (notificationEventSource) {
     notificationEventSource.close();
     notificationEventSource = null;
@@ -345,7 +460,7 @@ async function loadInitialNotifications() {
     return;
   }
 
-  const response = await fetch(`${notificationsEndpoint()}?limit=20`, {
+  const response = await fetch(`${notificationsEndpoint()}?limit=100`, {
     headers: {
       Authorization: `Bearer ${accessToken}`
     }
@@ -366,7 +481,7 @@ async function loadInitialNotifications() {
 
   notifications.forEach((notification) => {
     if (notification.message) {
-      addNotificationEntry(notification, { countUnread: false });
+      addNotificationEntry(notification, { countUnread: true });
     }
   });
 }
@@ -374,6 +489,8 @@ async function loadInitialNotifications() {
 function startNotificationsPolling() {
   stopNotificationsPolling();
   notificationsStarted = true;
+  notificationReconnectAttempts = 0;
+  lastSeenNotificationId = readLastSeenNotificationId();
   ensureNotificationBell();
   unreadNotificationCount = 0;
   recentNotifications.length = 0;
@@ -382,6 +499,10 @@ function startNotificationsPolling() {
   renderNotificationPanelList();
   void loadInitialNotifications();
 
+  connectNotificationStream();
+}
+
+function connectNotificationStream() {
   const accessToken = token();
   if (!accessToken) {
     return;
@@ -390,6 +511,10 @@ function startNotificationsPolling() {
   const streamUrl = `${notificationsStreamEndpoint()}?token=${encodeURIComponent(accessToken)}`;
   notificationEventSource = new EventSource(streamUrl);
 
+  notificationEventSource.addEventListener('open', () => {
+    notificationReconnectAttempts = 0;
+  });
+
   notificationEventSource.addEventListener('notification', (event) => {
     try {
       const notification = JSON.parse(event.data || '{}');
@@ -397,7 +522,7 @@ function startNotificationsPolling() {
         return;
       }
 
-      addNotificationEntry(notification, { countUnread: !notificationPanelOpen });
+      addNotificationEntry(notification, { countUnread: true });
       showRoleNotificationToast(notification.message);
     } catch (_error) {
       // Ignore malformed stream data and wait for next event.
@@ -409,6 +534,25 @@ function startNotificationsPolling() {
       notificationEventSource.close();
       notificationEventSource = null;
     }
+
+    if (!notificationsStarted || !token()) {
+      return;
+    }
+
+    if (notificationReconnectTimerId) {
+      return;
+    }
+
+    notificationReconnectAttempts += 1;
+    if (notificationReconnectAttempts > 6) {
+      return;
+    }
+
+    const waitMs = Math.min(3000 * notificationReconnectAttempts, 15000);
+    notificationReconnectTimerId = window.setTimeout(() => {
+      notificationReconnectTimerId = null;
+      connectNotificationStream();
+    }, waitMs);
   };
 }
 
