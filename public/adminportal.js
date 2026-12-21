@@ -38,6 +38,7 @@ let notificationBellBtn = null;
 let notificationBellBadge = null;
 let notificationPanel = null;
 let notificationPanelList = null;
+let notificationsStarted = false;
 
 function setMsg(el, text, type = '') {
   el.textContent = text;
@@ -54,6 +55,14 @@ function setToken(token) {
 
 function clearToken() {
   localStorage.removeItem(ADMIN_TOKEN_KEY);
+}
+
+function handleAdminAuthFailure(message = 'Session expired. Please login again.') {
+  stopNotificationsPolling();
+  notificationsStarted = false;
+  clearToken();
+  showLoginView();
+  setMsg(loginMsg, message, 'error');
 }
 
 function formatNotificationTime(iso) {
@@ -311,6 +320,11 @@ async function loadInitialNotifications() {
     headers: headers(false)
   });
 
+  if (response.status === 401) {
+    handleAdminAuthFailure();
+    return;
+  }
+
   if (!response.ok) {
     return;
   }
@@ -328,6 +342,7 @@ async function loadInitialNotifications() {
 
 function startNotificationsPolling() {
   stopNotificationsPolling();
+  notificationsStarted = true;
   ensureNotificationBell();
   unreadNotificationCount = 0;
   recentNotifications.length = 0;
@@ -372,8 +387,16 @@ function startNotificationsPolling() {
       return;
     }
 
-    notificationReconnectTimerId = window.setTimeout(() => {
+    notificationReconnectTimerId = window.setTimeout(async () => {
       notificationReconnectTimerId = null;
+      const authCheck = await fetch('/api/admin/notifications?limit=1', {
+        headers: headers(false)
+      });
+      if (authCheck.status === 401) {
+        handleAdminAuthFailure();
+        return;
+      }
+
       startNotificationsPolling();
     }, 3000);
   };
@@ -779,13 +802,16 @@ async function showManageView() {
   historyView.classList.remove('hidden');
   logoutBtn.classList.remove('hidden');
   topbar.classList.remove('hidden');
-  startNotificationsPolling();
   await loadStudents();
   await loadHistory();
+  if (!notificationsStarted) {
+    startNotificationsPolling();
+  }
 }
 
 function showLoginView() {
   stopNotificationsPolling();
+  notificationsStarted = false;
   document.body.classList.add('auth-screen');
   loginView.classList.remove('hidden');
   manageView.classList.add('hidden');
@@ -796,6 +822,7 @@ function showLoginView() {
 
 async function doLogout() {
   stopNotificationsPolling();
+  notificationsStarted = false;
   try {
     const token = getToken();
     if (token) {

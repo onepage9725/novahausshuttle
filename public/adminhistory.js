@@ -44,6 +44,7 @@ let notificationBellBtn = null;
 let notificationBellBadge = null;
 let notificationPanel = null;
 let notificationPanelList = null;
+let notificationsStarted = false;
 
 const historyState = {
   bus: 'A',
@@ -54,6 +55,19 @@ const historyState = {
 function token() {
   const key = isDriverMode ? DRIVER_TOKEN_KEY : ADMIN_TOKEN_KEY;
   return localStorage.getItem(key) || '';
+}
+
+function handleRoleAuthFailure() {
+  stopNotificationsPolling();
+  notificationsStarted = false;
+  if (isDriverMode) {
+    localStorage.removeItem(DRIVER_TOKEN_KEY);
+    window.location.href = '/driverlogin';
+    return;
+  }
+
+  localStorage.removeItem(ADMIN_TOKEN_KEY);
+  window.location.href = '/adminportal';
 }
 
 function notificationsEndpoint() {
@@ -322,6 +336,11 @@ async function loadInitialNotifications() {
     }
   });
 
+  if (response.status === 401) {
+    handleRoleAuthFailure();
+    return;
+  }
+
   if (!response.ok) {
     return;
   }
@@ -339,6 +358,7 @@ async function loadInitialNotifications() {
 
 function startNotificationsPolling() {
   stopNotificationsPolling();
+  notificationsStarted = true;
   ensureNotificationBell();
   unreadNotificationCount = 0;
   recentNotifications.length = 0;
@@ -383,8 +403,24 @@ function startNotificationsPolling() {
       return;
     }
 
-    notificationReconnectTimerId = window.setTimeout(() => {
+    notificationReconnectTimerId = window.setTimeout(async () => {
       notificationReconnectTimerId = null;
+      const currentToken = token();
+      if (!currentToken) {
+        return;
+      }
+
+      const authCheck = await fetch(`${notificationsEndpoint()}?limit=1`, {
+        headers: {
+          Authorization: `Bearer ${currentToken}`
+        }
+      });
+
+      if (authCheck.status === 401) {
+        handleRoleAuthFailure();
+        return;
+      }
+
       startNotificationsPolling();
     }, 3000);
   };
@@ -851,6 +887,9 @@ async function loadDriverView(options = {}) {
   weekText.textContent = `Weekly shuttle bookings by time (${payload.weekStart} to ${payload.weekEnd})`;
   renderDays(payload);
   setMessage('');
+  if (!notificationsStarted) {
+    startNotificationsPolling();
+  }
 }
 
 function csvEscape(value) {
@@ -1060,6 +1099,7 @@ if (isDriverMode) {
   logoutBtn.addEventListener('click', async () => {
     const driverToken = token();
     stopNotificationsPolling();
+    notificationsStarted = false;
     try {
       if (driverToken) {
         await fetch('/api/driver/logout', {
@@ -1077,5 +1117,4 @@ if (isDriverMode) {
 }
 
 updateTabState();
-startNotificationsPolling();
 void loadDriverView().catch(handleLoadError);
