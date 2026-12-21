@@ -63,16 +63,6 @@
         flex-wrap: wrap;
         justify-content: flex-end;
       }
-      .title-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-      .header-notification-slot {
-        display: inline-flex;
-        align-items: center;
-      }
       .filter-panel {
         display: flex;
         align-items: center;
@@ -369,11 +359,8 @@
     <main class="wrap">
       <section class="top">
         <section class="head">
-          <div style="width:100%;">
-            <div class="title-row">
-              <h1 id="pageTitle">Driver View</h1>
-              <div id="headerNotificationSlot" class="header-notification-slot"></div>
-            </div>
+          <div>
+            <h1 id="pageTitle">Driver View</h1>
             <p id="weekText" class="sub">Weekly shuttle bookings by time</p>
           </div>
           <div class="actions">

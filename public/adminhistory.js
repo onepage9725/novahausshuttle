@@ -272,9 +272,9 @@ function ensureNotificationBell() {
   }
   ensureNotificationBellAnimationStyle();
 
-  const headerNotificationSlot = document.getElementById('headerNotificationSlot');
   const actionsEl = document.querySelector('.actions');
-  if (!headerNotificationSlot && !actionsEl) {
+  const headEl = document.querySelector('.head');
+  if (!actionsEl) {
     return;
   }
 
@@ -353,9 +353,24 @@ function ensureNotificationBell() {
   wrapper.appendChild(notificationBellBtn);
   wrapper.appendChild(notificationBellBadge);
   wrapper.appendChild(notificationPanel);
-  if (headerNotificationSlot) {
-    headerNotificationSlot.appendChild(wrapper);
-  } else if (actionsEl) {
+
+  const useMobileDriverCorner = Boolean(
+    isDriverMode
+    && headEl
+    && window.matchMedia
+    && window.matchMedia('(max-width: 680px)').matches
+  );
+
+  if (useMobileDriverCorner && headEl) {
+    headEl.style.position = 'relative';
+    wrapper.style.position = 'absolute';
+    wrapper.style.top = '0';
+    wrapper.style.right = '0';
+    wrapper.style.zIndex = '10';
+    notificationPanel.style.right = '0';
+    notificationPanel.style.top = '42px';
+    headEl.appendChild(wrapper);
+  } else {
     actionsEl.insertBefore(wrapper, backBtn);
   }
 

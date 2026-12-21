@@ -254,8 +254,9 @@ function ensureNotificationBell() {
   }
   ensureNotificationBellAnimationStyle();
 
-  const topbarActions = document.getElementById('topbarActions');
-  if (!topbarActions) {
+  const notificationSlot = document.getElementById('adminNotificationSlot');
+  const topbarActions = topbar ? topbar.querySelector('div') : null;
+  if (!notificationSlot && !topbarActions) {
     return;
   }
 
@@ -333,7 +334,11 @@ function ensureNotificationBell() {
   wrapper.appendChild(notificationBellBtn);
   wrapper.appendChild(notificationBellBadge);
   wrapper.appendChild(notificationPanel);
-  topbarActions.insertBefore(wrapper, logoutBtn);
+  if (notificationSlot) {
+    notificationSlot.appendChild(wrapper);
+  } else {
+    topbarActions.insertBefore(wrapper, logoutBtn);
+  }
 
   notificationBellBtn.addEventListener('click', (event) => {
     event.stopPropagation();
