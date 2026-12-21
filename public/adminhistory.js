@@ -189,7 +189,21 @@ function renderNotificationPanelList() {
     content.style.flex = '1';
 
     const msg = document.createElement('div');
-    msg.textContent = item.message;
+    const marker = ' changed shuttle time:';
+    const markerIndex = String(item.message || '').indexOf(marker);
+    if (markerIndex > 0) {
+      const studentName = item.message.slice(0, markerIndex);
+      const restMessage = item.message.slice(markerIndex);
+
+      const nameNode = document.createElement('span');
+      nameNode.textContent = studentName;
+      nameNode.style.fontWeight = '800';
+      nameNode.style.color = '#16a34a';
+      msg.appendChild(nameNode);
+      msg.appendChild(document.createTextNode(restMessage));
+    } else {
+      msg.textContent = item.message;
+    }
     msg.style.fontSize = '0.85rem';
     msg.style.color = '#0f172a';
 
@@ -258,8 +272,9 @@ function ensureNotificationBell() {
   }
   ensureNotificationBellAnimationStyle();
 
+  const headerNotificationSlot = document.getElementById('headerNotificationSlot');
   const actionsEl = document.querySelector('.actions');
-  if (!actionsEl) {
+  if (!headerNotificationSlot && !actionsEl) {
     return;
   }
 
@@ -338,7 +353,11 @@ function ensureNotificationBell() {
   wrapper.appendChild(notificationBellBtn);
   wrapper.appendChild(notificationBellBadge);
   wrapper.appendChild(notificationPanel);
-  actionsEl.insertBefore(wrapper, backBtn);
+  if (headerNotificationSlot) {
+    headerNotificationSlot.appendChild(wrapper);
+  } else if (actionsEl) {
+    actionsEl.insertBefore(wrapper, backBtn);
+  }
 
   notificationBellBtn.addEventListener('click', (event) => {
     event.stopPropagation();
@@ -417,7 +436,21 @@ function showRoleNotificationToast(message) {
   toast.style.gap = '10px';
 
   const text = document.createElement('span');
-  text.textContent = message;
+  const marker = ' changed shuttle time:';
+  const markerIndex = String(message || '').indexOf(marker);
+  if (markerIndex > 0) {
+    const studentName = message.slice(0, markerIndex);
+    const restMessage = message.slice(markerIndex);
+
+    const nameNode = document.createElement('span');
+    nameNode.textContent = studentName;
+    nameNode.style.fontWeight = '800';
+    nameNode.style.color = '#4ade80';
+    text.appendChild(nameNode);
+    text.appendChild(document.createTextNode(restMessage));
+  } else {
+    text.textContent = message;
+  }
   text.style.lineHeight = '1.35';
 
   const closeBtn = document.createElement('button');
