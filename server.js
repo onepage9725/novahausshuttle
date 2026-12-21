@@ -29,13 +29,15 @@ const VALID_LOCATIONS = new Set(['AERA', 'HELIX']);
 const ADMIN_PASSCODE = process.env.ADMIN_PASSCODE || 'NovaAdmin123@';
 const DRIVER_PASSCODE_A = process.env.DRIVER_PASSCODE_A || 'Nova123123@';
 const DRIVER_PASSCODE_B = process.env.DRIVER_PASSCODE_B || 'Nova123123@@';
-const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const WEEK_TRIPS_CACHE_TTL_MS = 15 * 1000;
 const DRIVER_VIEW_CACHE_TTL_MS = 15 * 1000;
-const adminSessions = new Map();
+const adminSessions = new Set();
 const driverSessions = new Map();
 const weekTripsCache = new Map();
 const driverViewCache = new Map();
+const roleNotifications = [];
+const MAX_ROLE_NOTIFICATIONS = 200;
+let nextRoleNotificationId = 1;
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -68,9 +70,8 @@ app.use('/api', async (_req, res, next) => {
 
 function createAdminToken() {
   const token = crypto.randomBytes(24).toString('hex');
-  const expiresAt = Date.now() + ADMIN_SESSION_TTL_MS;
-  adminSessions.set(token, expiresAt);
-  return { token, expiresAt };
+  adminSessions.add(token);
+  return { token };
 }
 
 function createDriverToken(bus) {
@@ -85,12 +86,6 @@ function requireAdmin(req, res, next) {
 
   if (!token || !adminSessions.has(token)) {
     return res.status(401).json({ error: 'Unauthorized admin access.' });
-  }
-
-  const expiresAt = adminSessions.get(token);
-  if (!expiresAt || Date.now() > expiresAt) {
-    adminSessions.delete(token);
-    return res.status(401).json({ error: 'Admin session expired. Please login again.' });
   }
 
   return next();
@@ -184,6 +179,30 @@ function logDriverViewTiming({ endpoint, source, bus, location, includeWeeks, we
   );
 }
 
+function createRoleNotification(message) {
+  const entry = {
+    id: nextRoleNotificationId++,
+    message,
+    createdAt: new Date().toISOString(),
+    createdAtMs: Date.now()
+  };
+
+  roleNotifications.push(entry);
+  if (roleNotifications.length > MAX_ROLE_NOTIFICATIONS) {
+    roleNotifications.splice(0, roleNotifications.length - MAX_ROLE_NOTIFICATIONS);
+  }
+}
+
+function listRoleNotifications({ sinceMs, limit }) {
+  const boundedLimit = Math.min(Math.max(limit || 20, 1), 100);
+  const normalizedSinceMs = Number.isFinite(sinceMs) && sinceMs > 0 ? sinceMs : 0;
+  const visible = normalizedSinceMs > 0
+    ? roleNotifications.filter((item) => item.createdAtMs > normalizedSinceMs)
+    : roleNotifications;
+
+  return visible.slice(-boundedLimit);
+}
+
 app.post('/api/admin/login', (req, res) => {
   const passcode = String(req.body.passcode || '');
   if (passcode !== ADMIN_PASSCODE) {
@@ -191,7 +210,7 @@ app.post('/api/admin/login', (req, res) => {
   }
 
   const session = createAdminToken();
-  return res.json({ success: true, token: session.token, expiresAt: session.expiresAt });
+  return res.json({ success: true, token: session.token });
 });
 
 app.post('/api/admin/logout', requireAdmin, (req, res) => {
@@ -230,6 +249,20 @@ app.post('/api/driver/logout', requireDriver, (req, res) => {
 
 app.get('/api/driver/session', requireDriver, (req, res) => {
   return res.json({ success: true, bus: req.driverSession.bus || 'A' });
+});
+
+app.get('/api/admin/notifications', requireAdmin, (req, res) => {
+  const sinceMs = Number(req.query.sinceMs || 0);
+  const limit = Number(req.query.limit || 20);
+  const notifications = listRoleNotifications({ sinceMs, limit });
+  return res.json({ success: true, notifications });
+});
+
+app.get('/api/driver/notifications', requireDriver, (req, res) => {
+  const sinceMs = Number(req.query.sinceMs || 0);
+  const limit = Number(req.query.limit || 20);
+  const notifications = listRoleNotifications({ sinceMs, limit });
+  return res.json({ success: true, notifications });
 });
 
 app.get('/api/admin/students', requireAdmin, async (_req, res) => {
@@ -556,6 +589,8 @@ app.post('/api/students/change-days', async (req, res) => {
     }
 
     invalidateWeekTripsCache();
+    const changeSummary = results.map((entry) => `${entry.date} (${entry.bookedCount} slot${entry.bookedCount === 1 ? '' : 's'})`).join(', ');
+    createRoleNotification(`${studentName} changed shuttle time successfully: ${changeSummary}`);
     return res.json({ success: true, results });
   } catch (error) {
     return res.status(409).json({ error: error.message });

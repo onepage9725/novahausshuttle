@@ -173,6 +173,18 @@
         display: grid;
         gap: 4px;
       }
+      .item-left {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+      }
+      .item-index {
+        min-width: 24px;
+        text-align: right;
+        color: #64748b;
+        font-weight: 600;
+        line-height: 1.35;
+      }
       .item-title {
         font-weight: 600;
       }
@@ -186,6 +198,9 @@
       }
       .student-tools input {
         width: 100%;
+      }
+      .student-load-more {
+        justify-self: center;
       }
       .history-actions {
         display: inline-flex;
@@ -267,6 +282,7 @@
           <input id="studentsSearchInput" type="text" placeholder="Search by name, contact, or remark" />
         </div>
         <div id="studentsList" class="list"></div>
+        <button id="studentsLoadMoreBtn" type="button" class="ghost-btn student-load-more hidden">Load more</button>
       </section>
 
       <section class="card hidden" id="historyView">

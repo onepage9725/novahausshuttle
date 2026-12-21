@@ -23,6 +23,7 @@ const ADMIN_TOKEN_KEY = 'novashuttle_admin_token';
 const DRIVER_TOKEN_KEY = 'novashuttle_driver_token';
 const isDriverMode = Boolean(window.NOVA_DRIVER_MODE);
 const XLSX_CDN_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+const NOTIFICATION_POLL_INTERVAL_MS = 10000;
 
 let activeLocation = 'ALL';
 let activeBus = 'A';
@@ -34,6 +35,16 @@ const driverPayloadPending = new Map();
 let xlsxLoadPromise = null;
 let mainLoadRequestId = 0;
 let historyLoadRequestId = 0;
+let notificationTimerId = null;
+let latestNotificationMs = 0;
+let unreadNotificationCount = 0;
+let notificationPanelOpen = false;
+const recentNotifications = [];
+const knownNotificationIds = new Set();
+let notificationBellBtn = null;
+let notificationBellBadge = null;
+let notificationPanel = null;
+let notificationPanelList = null;
 
 const historyState = {
   bus: 'A',
@@ -44,6 +55,305 @@ const historyState = {
 function token() {
   const key = isDriverMode ? DRIVER_TOKEN_KEY : ADMIN_TOKEN_KEY;
   return localStorage.getItem(key) || '';
+}
+
+function notificationsEndpoint() {
+  return isDriverMode ? '/api/driver/notifications' : '/api/admin/notifications';
+}
+
+function formatNotificationTime(iso) {
+  if (!iso) {
+    return '';
+  }
+
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+
+  return date.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+}
+
+function updateNotificationBadge() {
+  if (!notificationBellBadge) {
+    return;
+  }
+
+  if (unreadNotificationCount <= 0) {
+    notificationBellBadge.style.display = 'none';
+    notificationBellBadge.textContent = '';
+    return;
+  }
+
+  notificationBellBadge.style.display = 'inline-flex';
+  notificationBellBadge.textContent = unreadNotificationCount > 99 ? '99+' : String(unreadNotificationCount);
+}
+
+function renderNotificationPanelList() {
+  if (!notificationPanelList) {
+    return;
+  }
+
+  notificationPanelList.innerHTML = '';
+  if (!recentNotifications.length) {
+    const empty = document.createElement('div');
+    empty.textContent = 'No notifications yet.';
+    empty.style.color = '#64748b';
+    empty.style.fontSize = '0.84rem';
+    notificationPanelList.appendChild(empty);
+    return;
+  }
+
+  recentNotifications.forEach((item) => {
+    const row = document.createElement('div');
+    row.style.padding = '8px 0';
+    row.style.borderBottom = '1px solid #e2e8f0';
+
+    const msg = document.createElement('div');
+    msg.textContent = item.message;
+    msg.style.fontSize = '0.85rem';
+    msg.style.color = '#0f172a';
+
+    const time = document.createElement('div');
+    time.textContent = formatNotificationTime(item.createdAt);
+    time.style.fontSize = '0.74rem';
+    time.style.color = '#64748b';
+    time.style.marginTop = '4px';
+
+    row.appendChild(msg);
+    row.appendChild(time);
+    notificationPanelList.appendChild(row);
+  });
+}
+
+function closeNotificationPanel() {
+  notificationPanelOpen = false;
+  if (notificationPanel) {
+    notificationPanel.style.display = 'none';
+  }
+}
+
+function openNotificationPanel() {
+  notificationPanelOpen = true;
+  unreadNotificationCount = 0;
+  updateNotificationBadge();
+  renderNotificationPanelList();
+  if (notificationPanel) {
+    notificationPanel.style.display = 'block';
+  }
+}
+
+function ensureNotificationBell() {
+  if (notificationBellBtn) {
+    return;
+  }
+
+  const actionsEl = document.querySelector('.actions');
+  if (!actionsEl) {
+    return;
+  }
+
+  const wrapper = document.createElement('div');
+  wrapper.style.position = 'relative';
+  wrapper.style.display = 'inline-flex';
+
+  notificationBellBtn = document.createElement('button');
+  notificationBellBtn.type = 'button';
+  notificationBellBtn.className = 'btn';
+  notificationBellBtn.textContent = '🔔';
+  notificationBellBtn.setAttribute('aria-label', 'Notifications');
+  notificationBellBtn.style.minWidth = '40px';
+  notificationBellBtn.style.justifyContent = 'center';
+
+  notificationBellBadge = document.createElement('span');
+  notificationBellBadge.style.position = 'absolute';
+  notificationBellBadge.style.top = '-6px';
+  notificationBellBadge.style.right = '-6px';
+  notificationBellBadge.style.background = '#dc2626';
+  notificationBellBadge.style.color = '#fff';
+  notificationBellBadge.style.borderRadius = '999px';
+  notificationBellBadge.style.fontSize = '0.68rem';
+  notificationBellBadge.style.fontWeight = '700';
+  notificationBellBadge.style.minWidth = '18px';
+  notificationBellBadge.style.height = '18px';
+  notificationBellBadge.style.padding = '0 4px';
+  notificationBellBadge.style.display = 'none';
+  notificationBellBadge.style.alignItems = 'center';
+  notificationBellBadge.style.justifyContent = 'center';
+  notificationBellBadge.style.lineHeight = '1';
+
+  notificationPanel = document.createElement('section');
+  notificationPanel.style.position = 'absolute';
+  notificationPanel.style.top = '40px';
+  notificationPanel.style.right = '0';
+  notificationPanel.style.width = '320px';
+  notificationPanel.style.maxHeight = '320px';
+  notificationPanel.style.overflow = 'auto';
+  notificationPanel.style.background = '#fff';
+  notificationPanel.style.border = '1px solid #dbe3ef';
+  notificationPanel.style.borderRadius = '10px';
+  notificationPanel.style.padding = '10px 12px';
+  notificationPanel.style.boxShadow = '0 14px 28px rgba(15, 23, 42, 0.14)';
+  notificationPanel.style.display = 'none';
+  notificationPanel.style.zIndex = '1200';
+
+  const panelTitle = document.createElement('h3');
+  panelTitle.textContent = 'Notifications';
+  panelTitle.style.margin = '0 0 8px';
+  panelTitle.style.fontSize = '0.92rem';
+
+  notificationPanelList = document.createElement('div');
+
+  notificationPanel.appendChild(panelTitle);
+  notificationPanel.appendChild(notificationPanelList);
+  renderNotificationPanelList();
+
+  wrapper.appendChild(notificationBellBtn);
+  wrapper.appendChild(notificationBellBadge);
+  wrapper.appendChild(notificationPanel);
+  actionsEl.insertBefore(wrapper, backBtn);
+
+  notificationBellBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (notificationPanelOpen) {
+      closeNotificationPanel();
+      return;
+    }
+    openNotificationPanel();
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!wrapper.contains(event.target)) {
+      closeNotificationPanel();
+    }
+  });
+}
+
+function addNotificationEntry(notification, { countUnread }) {
+  const id = Number(notification.id) || `${notification.createdAtMs || 0}-${notification.message || ''}`;
+  if (knownNotificationIds.has(id)) {
+    return;
+  }
+
+  knownNotificationIds.add(id);
+  recentNotifications.unshift({
+    id,
+    message: notification.message || '',
+    createdAt: notification.createdAt || ''
+  });
+  if (recentNotifications.length > 50) {
+    const removed = recentNotifications.splice(50);
+    removed.forEach((entry) => knownNotificationIds.delete(entry.id));
+  }
+
+  if (countUnread) {
+    unreadNotificationCount += 1;
+    updateNotificationBadge();
+  }
+
+  renderNotificationPanelList();
+}
+
+function ensureNotificationToastContainer() {
+  let container = document.getElementById('roleNotificationToasts');
+  if (container) {
+    return container;
+  }
+
+  container = document.createElement('div');
+  container.id = 'roleNotificationToasts';
+  container.style.position = 'fixed';
+  container.style.top = '18px';
+  container.style.right = '18px';
+  container.style.zIndex = '9999';
+  container.style.display = 'grid';
+  container.style.gap = '8px';
+  container.style.maxWidth = '360px';
+  document.body.appendChild(container);
+  return container;
+}
+
+function showRoleNotificationToast(message) {
+  const container = ensureNotificationToastContainer();
+  const toast = document.createElement('div');
+  toast.textContent = message;
+  toast.style.background = '#0f172a';
+  toast.style.color = '#fff';
+  toast.style.borderRadius = '10px';
+  toast.style.padding = '10px 12px';
+  toast.style.fontSize = '0.85rem';
+  toast.style.boxShadow = '0 10px 24px rgba(15, 23, 42, 0.25)';
+  container.appendChild(toast);
+
+  window.setTimeout(() => {
+    toast.remove();
+  }, 6000);
+}
+
+function stopNotificationsPolling() {
+  if (notificationTimerId) {
+    window.clearInterval(notificationTimerId);
+    notificationTimerId = null;
+  }
+  closeNotificationPanel();
+}
+
+async function pollRoleNotifications(options = {}) {
+  const { initial = false } = options;
+  const accessToken = token();
+  if (!accessToken) {
+    return;
+  }
+
+  const params = new URLSearchParams();
+  params.set('sinceMs', String(latestNotificationMs || 0));
+  params.set('limit', '20');
+  const response = await fetch(`${notificationsEndpoint()}?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
+
+  if (!response.ok) {
+    return;
+  }
+
+  const payload = await response.json();
+  const notifications = Array.isArray(payload.notifications) ? payload.notifications : [];
+  notifications.sort((a, b) => (Number(a.createdAtMs) || 0) - (Number(b.createdAtMs) || 0));
+
+  notifications.forEach((notification) => {
+    const createdAtMs = Number(notification.createdAtMs) || 0;
+    if (createdAtMs > latestNotificationMs) {
+      latestNotificationMs = createdAtMs;
+    }
+
+    if (notification.message) {
+      addNotificationEntry(notification, { countUnread: !initial && !notificationPanelOpen });
+    }
+
+    if (!initial && notification.message) {
+      showRoleNotificationToast(notification.message);
+    }
+  });
+}
+
+function startNotificationsPolling() {
+  stopNotificationsPolling();
+  ensureNotificationBell();
+  unreadNotificationCount = 0;
+  recentNotifications.length = 0;
+  knownNotificationIds.clear();
+  updateNotificationBadge();
+  renderNotificationPanelList();
+  latestNotificationMs = 0;
+  void pollRoleNotifications({ initial: true });
+  notificationTimerId = window.setInterval(() => {
+    void pollRoleNotifications();
+  }, NOTIFICATION_POLL_INTERVAL_MS);
 }
 
 function setMessage(text, type = '') {
@@ -715,6 +1025,7 @@ if (isDriverMode) {
   logoutBtn.style.display = 'inline-flex';
   logoutBtn.addEventListener('click', async () => {
     const driverToken = token();
+    stopNotificationsPolling();
     try {
       if (driverToken) {
         await fetch('/api/driver/logout', {
@@ -732,4 +1043,5 @@ if (isDriverMode) {
 }
 
 updateTabState();
+startNotificationsPolling();
 void loadDriverView().catch(handleLoadError);
